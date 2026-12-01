@@ -8,6 +8,7 @@ import type {
   Citation,
   ConversationMessagesResponse,
   PaginatedMessages,
+  DocumentStatus,
 } from '../types/chat';
 
 const api_url_response = await fetch('/config.json');
@@ -361,12 +362,40 @@ class ApiClient {
     return Array.isArray(data) ? data : (data?.data ?? []);
   }
 
-  async createRAGSet(payload: any): Promise<{ id: string }> {
-    const res = await fetch(`${this.baseUrl}/agents/rag_ingestion/v1/platform/rags`, {
-      method: 'POST',
-      headers: this.getHeaders(),
-      body: JSON.stringify(payload),
-    });
+  // async createRAGSet(payload: any): Promise<{ id: string }> {
+  //   const res = await fetch(`${this.baseUrl}/agents/rag_ingestion/v1/platform/rags`, {
+  //     method: 'POST',
+  //     headers: this.getHeaders(),
+  //     body: JSON.stringify(payload),
+  //   });
+  //   return this.handleResponse<{ id: string }>(res);
+  // }
+  async createRAGSet(
+    name: string,
+    description?: string,
+    payload?: File[],
+    opts?: { top_k?: number; score_threshold?: number }
+  ) {
+    const body = {
+      name,
+      top_k: opts?.top_k ?? 5,
+      score_threshold: opts?.score_threshold ?? 0.4,
+      ...(description ? { description } : {}),
+    };
+    
+    import.meta.env.DEV && console.log(payload);
+
+    const res = await fetch(
+      `${this.baseUrl}/agents/rag_ingestion/v1/platform/rags`,
+      {
+        method: 'POST',
+        headers: {
+          ...this.getHeaders(),          // там должен быть Content-Type: application/json + X-User-Id
+        },
+        body: JSON.stringify(body),
+      }
+    );
+
     return this.handleResponse<{ id: string }>(res);
   }
 
@@ -379,6 +408,38 @@ class ApiClient {
       body: formData,
     });
     return this.handleResponse<any>(res);
+  }
+
+  async listRAGDocuments(ragId: string): Promise<DocumentStatus[]> {
+    const url = `${this.baseUrl}/agents/rag_ingestion/v1/platform/rags/${ragId}/documents`;
+    const res = await fetch(url, { headers: this.getHeaders() });
+    return this.handleResponse<DocumentStatus[]>(res);
+  }
+
+  async waitForRAGDocuments(
+    ragId: string,
+    opts?: {
+      intervalMs?: number;
+      timeoutMs?: number;
+      onUpdate?: (docs: DocumentStatus[]) => void;
+    },
+  ): Promise<DocumentStatus[]> {
+    const interval = opts?.intervalMs ?? 1500;
+    const timeout = opts?.timeoutMs ?? 5 * 60_000;
+    const started = Date.now();
+
+    while (true) {
+      const docs = await this.listRAGDocuments(ragId);
+      opts?.onUpdate?.(docs);
+      const pending = docs.filter((d) => d.status === 'pending');
+      if (pending.length === 0) return docs;
+      if (Date.now() - started > timeout) {
+        throw new Error(
+          `Таймаут: ${pending.length} документ(ов) всё ещё в обработке`,
+        );
+      }
+      await new Promise((r) => setTimeout(r, interval));
+    }
   }
 
   // === OCR ===
@@ -422,14 +483,14 @@ class ApiClient {
               fullText += parsed.token;
               onProgress?.(Math.min(99, Math.round(fullText.length / 10)));
             }
-          } catch {}
+          } catch { }
         }
       }
     } catch (error) {
       if (error instanceof Error && error.name === 'AbortError') return fullText;
       throw error;
     } finally {
-      try { reader.releaseLock(); } catch {}
+      try { reader.releaseLock(); } catch { }
     }
     onProgress?.(100);
     return fullText;

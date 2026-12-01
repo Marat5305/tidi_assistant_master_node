@@ -4,6 +4,8 @@ import { devtools } from 'zustand/middleware';
 import { apiClient, resolveAgentIdForSources } from '../services/api';
 import type {
   Message, Citation, ChatState, ChatActions, AllModelsConversations,
+  RagCreationStage,
+  DocumentStatus,
 } from '../types/chat';
 import { generateId } from '../utils/id';
 // import { validateFile } from '../config/ocr';
@@ -37,6 +39,8 @@ export const useChatStore = create<ChatStore>()(
       responseId: null,
       availableRags: [], // Инициализация RAG-наборов
 
+      ragCreation: { step: 'idle' } as RagCreationStage,
+
       // === RAG ===
       loadAvailableRags: async () => {
         if (get().availableRags.length > 0) return; // Уже загружены
@@ -47,6 +51,8 @@ export const useChatStore = create<ChatStore>()(
           console.error('❌ Ошибка загрузки RAG-наборов:', error);
         }
       },
+
+      resetRagCreation: () => set({ ragCreation: { step: 'idle' } }),
 
       // === Управление моделью ===
       setModel: (model) => {
@@ -240,7 +246,7 @@ export const useChatStore = create<ChatStore>()(
               if (chunk.conversation_id) updates.currentConversation_id = chunk.conversation_id;
               updates.isMasterMode = false;
               set(updates);
-              if (chunk.conversation_id) try { await get().loadConversations(); } catch {}
+              if (chunk.conversation_id) try { await get().loadConversations(); } catch { }
             }
             if (chunk.citations && chunk.citations.length > 0) { citations = mergeCitations(citations, chunk.citations); set({ activeCitations: citations }); }
             if (chunk.token) { fullContent += chunk.token; set({ streamingMessage: fullContent }); onChunk?.(chunk.token); }
@@ -258,7 +264,7 @@ export const useChatStore = create<ChatStore>()(
               try {
                 const sources = await apiClient.getCompletionSources(agentIdForSources, responseId);
                 if (sources.length > 0) set((state) => ({ activeCitations: sources, messages: state.messages.map((m) => m.id === assistantMsg.id ? { ...m, citations: sources } : m) }));
-              } catch {}
+              } catch { }
             }
           }
         } catch (error) {
@@ -296,7 +302,78 @@ export const useChatStore = create<ChatStore>()(
       deleteFeedback: async (messageId) => {
         const agentId = resolveAgentIdForSources(get().model);
         if (!agentId) return;
-        try { await apiClient.deleteFeedback(agentId, messageId); } catch {}
+        try { await apiClient.deleteFeedback(agentId, messageId); } catch { }
+      },
+
+      createRAG: async (name, description, files) => {
+        const newFiles = files ?? [];
+        const desc = description?.trim() ? description.trim() : undefined;
+
+        set({ ragCreation: { step: 'creating-rag' }, error: null });
+        let ragId: string | null = null;
+
+        try {
+          // 1. Создать набор
+          const rag = await apiClient.createRAGSet(name, desc);
+          ragId = rag.id;
+
+          let docs: DocumentStatus[] = [];
+
+          // 2. Загрузить и дождаться обработки
+          if (newFiles.length > 0) {
+            set({ ragCreation: { step: 'uploading' } });
+            await apiClient.uploadRAGDocuments(ragId, newFiles);
+
+            set({ ragCreation: { step: 'processing', documents: [] } });
+            docs = await apiClient.waitForRAGDocuments(ragId, {
+              onUpdate: (documents) =>
+                set({ ragCreation: { step: 'processing', documents } }),
+            });
+
+            const failed = docs.filter((d) => d.status === 'failed');
+            if (failed.length > 0) {
+              throw new Error(
+                `Не обработаны: ${failed.map((f) => f.filename).join(', ')}`,
+              );
+            }
+          }
+
+          // 3. Обновить список RAG (не критично)
+          try {
+            const rags = await apiClient.listRags();
+            set({ availableRags: rags });
+          } catch { /* ignore */ }
+
+          // 4. Создать чат
+          set({ ragCreation: { step: 'creating-chat' } });
+          const conv = await apiClient.createConversation('agentic_rag', {
+            title: name,
+            rag_id: ragId,
+          });
+
+          // 5. Переключить стор на новый чат
+          set((state) => ({
+            model: `rag/${ragId}`,
+            conversations: [
+              conv,
+              ...state.conversations.filter((c) => c.id !== conv.id),
+            ],
+            currentConversation_id: conv.id,
+            messages: [WELCOME_MESSAGE],
+            isMasterMode: false,
+            activeCitations: [],
+            showCitationsPanel: false,
+            ragCreation: { step: 'idle' },
+            error: null,
+          }));
+
+          return { ok: true, ragId, conversationId: conv.id, documents: docs };
+        } catch (e) {
+          const message =
+            e instanceof Error ? e.message : 'Ошибка создания RAG-набора';
+          set({ ragCreation: { step: 'error', message }, error: message });
+          return { ok: false, error: message };
+        }
       },
 
       // === Цитаты ===
@@ -307,25 +384,25 @@ export const useChatStore = create<ChatStore>()(
       setStreaming: (isStreaming) => set({ isStreaming }),
       setError: (error) => set({ error }),
       setMasterMode: (enabled) => set({ isMasterMode: enabled }),
-      
+
       // Заглушки для остальных методов, чтобы TypeScript не ругался
       addMessage: (message) => set((state) => ({ messages: [...state.messages, message] })),
       appendToStreamingMessage: (chunk) => set((state) => ({ streamingMessage: state.streamingMessage + chunk })),
       finalizeStreamingMessage: (msg) => set((state) => ({ messages: [...state.messages, msg], streamingMessage: '', isStreaming: false })),
       setIsLoading: (isLoading) => set({ isLoading }),
-      sendMessage: async () => {},
-      sendMessageStream: async () => {},
-      smartChat: async () => {},
-      addFile: async () => {},
-      updateFileProgress: () => {},
-      updateFileStatus: () => {},
-      updateFileExtractedText: () => {},
-      removeFile: () => {},
-      clearFiles: () => {},
-      processFile: async () => {},
-      retryFile: async () => {},
-      uploadPendingFiles: async () => {},
-      createRAG: async () => ({ ok: false, error: 'Not implemented' }),
+      sendMessage: async () => { },
+      sendMessageStream: async () => { },
+      smartChat: async () => { },
+      addFile: async () => { },
+      updateFileProgress: () => { },
+      updateFileStatus: () => { },
+      updateFileExtractedText: () => { },
+      removeFile: () => { },
+      clearFiles: () => { },
+      processFile: async () => { },
+      retryFile: async () => { },
+      uploadPendingFiles: async () => { },
+      // createRAG: async () => ({ ok: false, error: 'Not implemented' }),
     }),
     { name: 'chat-store' },
   ),

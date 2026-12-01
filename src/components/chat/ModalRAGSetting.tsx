@@ -18,6 +18,8 @@ export const ModalRAGSetting = ({
 }: ModalRAGSettingProps): JSX.Element | null => {
     // берём только метод, без флагов модалки из стора
     const createRAG = useChatStore((s) => s.createRAG);
+    const ragCreation = useChatStore((s) => s.ragCreation);
+
 
     const [name, setName] = useState('');
     const [description, setDescription] = useState('');
@@ -30,6 +32,8 @@ export const ModalRAGSetting = ({
     const previouslyFocusedRef = useRef<HTMLElement | null>(null);
 
     // сброс при открытии
+    const resetRagCreation = useChatStore((s) => s.resetRagCreation);
+
     useEffect(() => {
         if (isOpen) {
             setName('');
@@ -37,9 +41,9 @@ export const ModalRAGSetting = ({
             setFiles([]);
             setError(null);
             setIsSubmitting(false);
+            resetRagCreation();
         }
-    }, [isOpen]);
-
+    }, [isOpen, resetRagCreation]);
     // Escape / скролл / фокус
     useEffect(() => {
         if (!isOpen) return;
@@ -227,7 +231,42 @@ export const ModalRAGSetting = ({
                             ))}
                         </ul>
                     )}
-
+                    {ragCreation.step === 'creating-rag' && (
+                        <p className="text-sm text-gray-600">Создаём набор…</p>
+                    )}
+                    {ragCreation.step === 'uploading' && (
+                        <p className="text-sm text-gray-600">Загружаем файлы…</p>
+                    )}
+                    {ragCreation.step === 'processing' && (
+                        <div className="text-sm text-gray-600">
+                            <p>Обрабатываем документы…</p>
+                            <ul className="mt-1 max-h-32 space-y-1 overflow-y-auto">
+                                {ragCreation.documents.map((d) => (
+                                    <li key={d.id} className="flex justify-between gap-2">
+                                        <span className="truncate">{d.filename}</span>
+                                        <span
+                                            className={
+                                                d.status === 'success'
+                                                    ? 'text-green-600'
+                                                    : d.status === 'failed'
+                                                        ? 'text-red-600'
+                                                        : 'text-gray-500'
+                                            }
+                                        >
+                                            {d.status === 'success'
+                                                ? `${d.chunks_count} чанков`
+                                                : d.status === 'failed'
+                                                    ? (d.error ?? 'ошибка')
+                                                    : 'pending'}
+                                        </span>
+                                    </li>
+                                ))}
+                            </ul>
+                        </div>
+                    )}
+                    {ragCreation.step === 'creating-chat' && (
+                        <p className="text-sm text-gray-600">Создаём чат…</p>
+                    )}
                     {error && <p className="text-sm text-red-600">{error}</p>}
 
                     <div className="mt-2 flex justify-end gap-3 border-t border-gray-200 pt-4">

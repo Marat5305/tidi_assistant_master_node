@@ -75,6 +75,7 @@ export interface ModelsConversationsEntry {
 
 export interface ChatState {
   model: string | null;
+  ragCreation: RagCreationStage;
   conversations: Conversation[];
   currentConversation_id: string | null;
   messages: Message[];
@@ -88,12 +89,31 @@ export interface ChatState {
   uploadingFiles: FileAttachment[];
   models_list: ModelsConversationsEntry[];
   abortController: AbortController | null;
-   availableRags: { id: string; name: string }[];
+  availableRags: { id: string; name: string }[];
   /** legacy */
   completionId: string | null;
   /** Responses API */
   responseId: string | null;
 }
+
+export type DocumentStatus = {
+  id: string;
+  filename: string;
+  size_bytes: number;
+  status: 'pending' | 'success' | 'failed';
+  error: string | null;
+  chunks_count: number;
+  origin: string;
+  created_at: string;
+};
+
+export type RagCreationStage =
+  | { step: 'idle' }
+  | { step: 'creating-rag' }
+  | { step: 'uploading' }
+  | { step: 'processing'; documents: DocumentStatus[] }
+  | { step: 'creating-chat' }
+  | { step: 'error'; message: string };
 
 export interface ChatActions {
   setModel: (model: string | null) => void;
@@ -156,9 +176,10 @@ export interface ChatActions {
     description: string | null,
     files?: File[],
   ) => Promise<
-    | { ok: true; ragId: string; documents: unknown }
+    | { ok: true; ragId: string; conversationId: string; documents: DocumentStatus[] }
     | { ok: false; error: string }
   >;
+  resetRagCreation: () => void;
   loadAvailableRags: () => Promise<void>;
 }
 
