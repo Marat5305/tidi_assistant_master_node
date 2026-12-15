@@ -1,53 +1,37 @@
-/* eslint-disable react-hooks/set-state-in-effect */
 // src/App.tsx
-import { useEffect, useState } from 'react';
-import { AuthMock } from './components/auth/AuthMock';
-import { useUserStore } from './store/userStore';
+import { useAuth } from 'react-oidc-context';
+// import { AuthPage } from './components/auth/AuthPage';
+import AuthPage from './components/auth/AuthPage';
+// import { AuthSync } from './components/auth/AuthSync';
+import AuthSync from './components/auth/AuthSync';
 import { ThreadSidebar } from './components/chat/ThreadSidebar';
 import { ChatContainer } from './components/chat/ChatContainer';
 import { AgentSidebar } from './components/chat/AgentSidebar';
 
 function App() {
-  // Берём пользователя из стора
-  const user = useUserStore((state) => state.user);
-  
-  // Локальное состояние — показан ли чат
-  const [showChat, setShowChat] = useState(false);
-  
-  // Проверяем флаг разработки
-  const isDev = import.meta.env.DEV;
-  const skipAuth = localStorage.getItem('rag_skip_auth') === 'true';
+  const auth = useAuth();
 
-
-  // Подписываемся на событие успешного входа
-  useEffect(() => {
-    const handleAuthSuccess = () => {
-      setShowChat(true);
-    };
-    
-    window.addEventListener('auth:success', handleAuthSuccess);
-    return () => window.removeEventListener('auth:success', handleAuthSuccess);
-  }, []);
-
-  // Если есть флаг пропуска ИЛИ пользователь уже в сторе — показываем чат
-  useEffect(() => {
-    if ((skipAuth && isDev) || user?.email) {
-      setShowChat(true);
-    }
-  }, [skipAuth, isDev, user]);
-
-  // Если чат не показан — рисуем страницу входа
-  if (!showChat) {
-    return <AuthMock />;
+  if (auth.isLoading) {
+    return (
+      <div className="flex h-screen items-center justify-center bg-white dark:bg-gray-900">
+        <div className="text-gray-500 dark:text-gray-400">Загрузка…</div>
+      </div>
+    );
   }
 
-  // Иначе — основной чат
+  if (!auth.isAuthenticated) {
+    return <AuthPage />;
+  }
+
   return (
-    <div className="flex h-screen overflow-hidden bg-white dark:bg-gray-900">
-      <ThreadSidebar />
-      <ChatContainer />
-      <AgentSidebar />
-    </div>
+    <>
+      <AuthSync />
+      <div className="flex h-screen overflow-hidden bg-white dark:bg-gray-900">
+        <ThreadSidebar />
+        <ChatContainer />
+        <AgentSidebar />
+      </div>
+    </>
   );
 }
 

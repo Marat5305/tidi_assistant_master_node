@@ -268,12 +268,18 @@ export const useChatStore = create<ChatStore>()(
             }
           }
         } catch (error) {
-          const msg = error instanceof Error ? error.message : 'Ошибка';
-          const isAbort = error instanceof Error && error.name === 'AbortError';
-          if (fullContent) { finalizeAssistant(!isAbort ? fullContent + '\n\n⚠️ Соединение прервано.' : fullContent); return; }
-          if (isAbort) { set({ isStreaming: false, isLoading: false }); return; }
-          set({ streamingMessage: '', isStreaming: false, isLoading: false, error: msg });
-          set((state) => ({ messages: [...state.messages, { id: generateId(), role: 'assistant', content: `❌ ${msg}`, threadId: currentConversation_id || '', conversation_id: currentConversation_id || '', timestamp: Date.now(), status: 'error' }] }));
+           const msg = error instanceof Error ? error.message : 'Ошибка';
+  const isAbort = error instanceof Error && error.name === 'AbortError';
+
+  if (msg === 'Unauthorized') {
+    set({ isStreaming: false, isLoading: false, streamingMessage: '' });
+    return;
+  }
+
+  if (fullContent) { finalizeAssistant(!isAbort ? fullContent + '\n\n⚠️ Соединение прервано.' : fullContent); return; }
+  if (isAbort) { set({ isStreaming: false, isLoading: false }); return; }
+  set({ streamingMessage: '', isStreaming: false, isLoading: false, error: msg });
+  set((state) => ({ messages: [...state.messages, { id: generateId(), role: 'assistant', content: `❌ ${msg}`, threadId: currentConversation_id || '', conversation_id: currentConversation_id || '', timestamp: Date.now(), status: 'error' }] }));
         } finally {
           if (get().isStreaming) set({ isStreaming: false, isLoading: false, streamingMessage: '' });
           if (get().abortController === abortController) set({ abortController: null });

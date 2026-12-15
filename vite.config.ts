@@ -10,11 +10,13 @@ export default defineConfig({
   publicDir: './src/assets',
   server: {
     strictPort: true,
-    port: 8005,
+    // port: 8005,
+    port: 3000,
   },
   preview: {
     strictPort: true,
-    port: 8005
+    // port: 8005
+    port: 3000
   }
 
 })

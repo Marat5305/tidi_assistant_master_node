@@ -1,10 +1,18 @@
-import { StrictMode } from 'react'
-import { createRoot } from 'react-dom/client'
-import './index.css'
-import App from './App.tsx'
+import React from 'react';
+import ReactDOM from 'react-dom/client';
+import { AuthProvider } from 'react-oidc-context';
+import App from './App';
+// import AuthCallback from './components/auth/AuthCallback';
+import AuthCallback from './components/auth/AuthCallback';
+import { oidcConfig } from './config/oidc';
+import './index.css';
 
-createRoot(document.getElementById('root')!).render(
-  <StrictMode>
-    <App />
-  </StrictMode>,
-)
+const isCallback = window.location.pathname === '/auth/callback';
+
+ReactDOM.createRoot(document.getElementById('root')!).render(
+  <React.StrictMode>
+    <AuthProvider {...oidcConfig}>
+      {isCallback ? <AuthCallback /> : <App />}
+    </AuthProvider>
+  </React.StrictMode>,
+);

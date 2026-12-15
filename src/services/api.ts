@@ -3,13 +3,13 @@ import { AGENTS } from '../config/agents';
 import type {
   Conversation,
   ApiMessage,
-  // ChatResponse,
   ModelsConversationsEntry,
   Citation,
   ConversationMessagesResponse,
   PaginatedMessages,
   DocumentStatus,
 } from '../types/chat';
+import { userManager } from './oidc';
 
 const api_url_response = await fetch('/config.json');
 const json = await api_url_response.json();
@@ -37,8 +37,6 @@ export interface SmartChatChunk {
   done?: boolean;
 }
 
-const X_USER_ID = '11111111-1111-1111-1111-111111111111';
-
 export function resolveAgentIdForSources(actualModel: string | null): string | null {
   if (!actualModel) return null;
   if (actualModel.startsWith('rag/')) return 'agentic_rag';
@@ -53,34 +51,53 @@ class ApiClient {
     this.baseUrl = baseUrl ?? (import.meta as any).env?.VITE_API_URL ?? DEFAULT_API_URL;
   }
 
-  private getHeaders(): HeadersInit {
-    const headers: Record<string, string> = {
-      'Content-Type': 'application/json',
-      'X-User-Id': X_USER_ID,
+  private async getToken(): Promise<string | null> {
+    const user = await userManager.getUser();
+    if (!user) return null;
+    if (user.expired) {
+      const refreshed = await userManager.signinSilent().catch(() => null);
+      return refreshed?.access_token ?? null;
+    }
+    return user.access_token;
+  }
+
+  private async buildHeaders(json: boolean): Promise<HeadersInit> {
+    const headers: Record<string, string> = {};
+    if (json) headers['Content-Type'] = 'application/json';
+    const token = await this.getToken();
+    if (token) headers['Authorization'] = `Bearer ${token}`;
+    return headers;
+  }
+
+  /**
+   * Обёртка над fetch: добавляет Authorization, обрабатывает 401 через silent refresh
+   * и повторяет запрос один раз. Если refresh не удался — редирект на логин.
+   */
+  private async apiFetch(url: string, init: RequestInit = {}, json = true): Promise<Response> {
+    const doFetch = async () => {
+      const headers = await this.buildHeaders(json);
+      return fetch(url, {
+        ...init,
+        headers: { ...headers, ...(init.headers ?? {}) },
+      });
     };
-    if (typeof localStorage !== 'undefined') {
-      const token = localStorage.getItem('auth_token');
-      if (token) headers['Authorization'] = `Bearer ${token}`;
-    }
-    return headers;
-  }
 
-  private getHeadersRAGDocumentsUpload(): HeadersInit {
-    const headers: Record<string, string> = { 'X-User-Id': X_USER_ID };
-    if (typeof localStorage !== 'undefined') {
-      const token = localStorage.getItem('auth_token');
-      if (token) headers['Authorization'] = `Bearer ${token}`;
-    }
-    return headers;
-  }
+    let res = await doFetch();
 
-  private getAuthOnlyHeaders(): HeadersInit {
-    const headers: Record<string, string> = { 'X-User-Id': X_USER_ID };
-    if (typeof localStorage !== 'undefined') {
-      const token = localStorage.getItem('auth_token');
-      if (token) headers['Authorization'] = `Bearer ${token}`;
+    if (res.status === 401) {
+      const refreshed = await userManager.signinSilent().catch(() => null);
+      if (!refreshed) {
+        await userManager.signinRedirect();
+        throw new Error('Unauthorized');
+      }
+      res = await doFetch();
+      if (res.status === 401) {
+        await userManager.signinRedirect();
+        throw new Error('Unauthorized');
+      }
     }
-    return headers;
+
+    return res;
   }
 
   private async handleResponse<T>(response: Response): Promise<T> {
@@ -108,9 +125,8 @@ class ApiClient {
     if (payload?.rag_id) body.rag_id = payload.rag_id;
     if (payload?.model) body.model = payload.model;
 
-    const res = await fetch(url, {
+    const res = await this.apiFetch(url, {
       method: 'POST',
-      headers: this.getHeaders(),
       body: JSON.stringify(body),
     });
     const conv = await this.handleResponse<any>(res);
@@ -119,7 +135,7 @@ class ApiClient {
 
   async listConversations(agent_id: string): Promise<Conversation[]> {
     const url = `${this.baseUrl}/agents/${agent_id}/v1/platform/conversations`;
-    const res = await fetch(url, { headers: this.getHeaders() });
+    const res = await this.apiFetch(url);
     const list = await this.handleResponse<any[]>(res);
     return (list ?? []).map((c: any) => ({
       ...c,
@@ -145,7 +161,7 @@ class ApiClient {
     conversation_id: string,
   ): Promise<ApiMessage[]> {
     const url = `${this.baseUrl}/agents/${agent_id}/v1/platform/conversations/${conversation_id}/messages`;
-    const res = await fetch(url, { headers: this.getHeaders() });
+    const res = await this.apiFetch(url);
     const raw = await this.handleResponse<ConversationMessagesResponse>(res);
 
     if (raw && !Array.isArray(raw) && Array.isArray((raw as PaginatedMessages).data)) {
@@ -161,9 +177,8 @@ class ApiClient {
     name: string,
   ): Promise<Conversation> {
     const url = `${this.baseUrl}/agents/${agent_id}/v1/platform/conversations/${conversation_id}`;
-    const res = await fetch(url, {
+    const res = await this.apiFetch(url, {
       method: 'PATCH',
-      headers: this.getHeaders(),
       body: JSON.stringify({ name }),
     });
     const conv = await this.handleResponse<any>(res);
@@ -172,7 +187,7 @@ class ApiClient {
 
   async deleteConversation(agent_id: string, conversation_id: string): Promise<void> {
     const url = `${this.baseUrl}/agents/${agent_id}/v1/platform/conversations/${conversation_id}`;
-    const res = await fetch(url, { method: 'DELETE', headers: this.getHeaders() });
+    const res = await this.apiFetch(url, { method: 'DELETE' });
     await this.handleResponse<void>(res);
   }
 
@@ -180,9 +195,8 @@ class ApiClient {
 
   async setFeedback(agent_id: string, messageId: string, vote: number, comment?: string): Promise<Feedback> {
     const url = `${this.baseUrl}/agents/${agent_id}/v1/chat/completions/${messageId}/feedback`;
-    const res = await fetch(url, {
+    const res = await this.apiFetch(url, {
       method: 'POST',
-      headers: this.getHeaders(),
       body: JSON.stringify({ vote, ...(comment ? { comment } : {}) }),
     });
     return this.handleResponse<Feedback>(res);
@@ -190,13 +204,13 @@ class ApiClient {
 
   async getFeedback(agent_id: string, messageId: string): Promise<Feedback> {
     const url = `${this.baseUrl}/agents/${agent_id}/v1/chat/completions/${messageId}/feedback`;
-    const res = await fetch(url, { headers: this.getHeaders() });
+    const res = await this.apiFetch(url);
     return this.handleResponse<Feedback>(res);
   }
 
   async deleteFeedback(agent_id: string, messageId: string): Promise<void> {
     const url = `${this.baseUrl}/agents/${agent_id}/v1/chat/completions/${messageId}/feedback`;
-    const res = await fetch(url, { method: 'DELETE', headers: this.getHeaders() });
+    const res = await this.apiFetch(url, { method: 'DELETE' });
     await this.handleResponse<void>(res);
   }
 
@@ -214,9 +228,8 @@ class ApiClient {
     if (conversation_id) body.conversation_id = conversation_id;
     if (context) body.context = context;
 
-    const response = await fetch(url, {
+    const response = await this.apiFetch(url, {
       method: 'POST',
-      headers: this.getHeaders(),
       body: JSON.stringify(body),
       signal,
     });
@@ -330,7 +343,7 @@ class ApiClient {
 
   async getCompletionSources(agent_id: string, completion_id: string): Promise<Citation[]> {
     const url = `${this.baseUrl}/agents/${agent_id}/v1/chat/completions/${completion_id}/sources`;
-    const res = await fetch(url, { headers: this.getHeaders() });
+    const res = await this.apiFetch(url);
 
     if (!res.ok) {
       let msg = `HTTP ${res.status}`;
@@ -357,24 +370,16 @@ class ApiClient {
 
   async listRags(): Promise<{ id: string; name: string }[]> {
     const url = `${this.baseUrl}/agents/rag_ingestion/v1/platform/rags`;
-    const res = await fetch(url, { headers: this.getHeaders() });
+    const res = await this.apiFetch(url);
     const data = await this.handleResponse<any>(res);
     return Array.isArray(data) ? data : (data?.data ?? []);
   }
 
-  // async createRAGSet(payload: any): Promise<{ id: string }> {
-  //   const res = await fetch(`${this.baseUrl}/agents/rag_ingestion/v1/platform/rags`, {
-  //     method: 'POST',
-  //     headers: this.getHeaders(),
-  //     body: JSON.stringify(payload),
-  //   });
-  //   return this.handleResponse<{ id: string }>(res);
-  // }
   async createRAGSet(
     name: string,
     description?: string,
     payload?: File[],
-    opts?: { top_k?: number; score_threshold?: number }
+    opts?: { top_k?: number; score_threshold?: number },
   ) {
     const body = {
       name,
@@ -382,18 +387,12 @@ class ApiClient {
       score_threshold: opts?.score_threshold ?? 0.4,
       ...(description ? { description } : {}),
     };
-    
+
     import.meta.env.DEV && console.log(payload);
 
-    const res = await fetch(
+    const res = await this.apiFetch(
       `${this.baseUrl}/agents/rag_ingestion/v1/platform/rags`,
-      {
-        method: 'POST',
-        headers: {
-          ...this.getHeaders(),          // там должен быть Content-Type: application/json + X-User-Id
-        },
-        body: JSON.stringify(body),
-      }
+      { method: 'POST', body: JSON.stringify(body) },
     );
 
     return this.handleResponse<{ id: string }>(res);
@@ -402,17 +401,14 @@ class ApiClient {
   async uploadRAGDocuments(ragId: string, files: File[]): Promise<any> {
     const formData = new FormData();
     files.forEach((file) => formData.append('files', file));
-    const res = await fetch(`${this.baseUrl}/agents/rag_ingestion/v1/platform/rags/${ragId}/documents`, {
-      headers: this.getHeadersRAGDocumentsUpload(),
-      method: 'POST',
-      body: formData,
-    });
+    const url = `${this.baseUrl}/agents/rag_ingestion/v1/platform/rags/${ragId}/documents`;
+    const res = await this.apiFetch(url, { method: 'POST', body: formData }, false);
     return this.handleResponse<any>(res);
   }
 
   async listRAGDocuments(ragId: string): Promise<DocumentStatus[]> {
     const url = `${this.baseUrl}/agents/rag_ingestion/v1/platform/rags/${ragId}/documents`;
-    const res = await fetch(url, { headers: this.getHeaders() });
+    const res = await this.apiFetch(url);
     return this.handleResponse<DocumentStatus[]>(res);
   }
 
@@ -449,12 +445,11 @@ class ApiClient {
     formData.append('file', file);
     onProgress?.(0);
 
-    const response = await fetch(`${this.baseUrl}/agents/ocr/ocr`, {
-      method: 'POST',
-      headers: this.getAuthOnlyHeaders(),
-      body: formData,
-      signal,
-    });
+    const response = await this.apiFetch(
+      `${this.baseUrl}/agents/ocr/ocr`,
+      { method: 'POST', body: formData, signal },
+      false,
+    );
 
     if (!response.ok) throw new Error(`Ошибка ${response.status}`);
     const reader = response.body?.getReader();
